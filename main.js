@@ -114,8 +114,14 @@ function search(event) {
             const passesURL = `https://sat.terrestre.ar/passes/${norad}?lat=${found.latitude}&lon=${found.longitude}&limit=${PASS_COUNT}&days=15&visible_only=true`;
             return fetch(passesURL)
                 .then((res) => {
-                    if (!res.ok) {
+                    // The API answers 400 ("TLE not found") for a NORAD
+                    // number it doesn't know. Any other failure (busy,
+                    // down) falls through to the general message below.
+                    if (res.status === 400 || res.status === 404) {
                         throw new Error(`No satellite found with NORAD number ${norad}.`);
+                    }
+                    if (!res.ok) {
+                        throw new Error(`Satellite service error ${res.status}`);
                     }
                     return res.json();
                 })
