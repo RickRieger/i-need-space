@@ -1,355 +1,153 @@
-// Grab the input fields and search button
-const apiKey = document.querySelector('#api-key');
-const address = document.querySelector('#address');
-const noradSatellite = document.querySelector('#norad');
-const searchButton = document.querySelector('#search');
+// Satellite Finder: type a place and a satellite's NORAD number, and see
+// the next three times that satellite will be visible from there.
+//
+// Two APIs:
+//  1. Open-Meteo geocoding turns the place name into a latitude and
+//     longitude. (The assignment used Mapbox, which needs a private key
+//     that every visitor had to paste in; Open-Meteo needs none.)
+//  2. The Satellite Passes API (it moved from satellites.fly.dev to
+//     sat.terrestre.ar) returns the next visible passes over that spot.
+
+const placeInput = document.querySelector('#address');
+const noradInput = document.querySelector('#norad');
+const searchForm = document.querySelector('#search-form');
 const newSearchButton = document.querySelector('#new-search');
+const message = document.querySelector('#message');
+const querySections = document.querySelectorAll('.query-section');
+const resultsSection = document.querySelector('#results');
+const resultsSummary = document.querySelector('#results-summary');
+const resultsList = document.querySelector('#results-list');
 
-let UTC_Rise = '';
-let timeZone = '';
+const PASS_COUNT = 3;
 
-// Functions to handle the duration of visibility
-function strToSeconds(time) {
-    let timeArray = time.split(":");
-    return Number(timeArray[0]) * 3600 + Number(timeArray[1]) * 60 + Number(timeArray[2]);
+// Compass directions from the API ("SW") in words
+const DIRECTIONS = {
+    N: 'north', NE: 'northeast', E: 'east', SE: 'southeast',
+    S: 'south', SW: 'southwest', W: 'west', NW: 'northwest',
+};
+
+// Seconds -> "4:32" (minutes:seconds)
+function minutesAndSeconds(totalSeconds) {
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = Math.round(totalSeconds % 60);
+    return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-function toHoursMinutesSeconds(sec) {
-    let hrs = Math.floor(sec / 3600);
-    let min = Math.floor((sec - (hrs * 3600)) / 60);
-    let seconds = sec - (hrs * 3600) - (min * 60);
-    seconds = Math.round(seconds * 100) / 100;
-    
-    let result = (hrs < 10 ? "0" + hrs : hrs);
-    result += ":" + (min < 10 ? "0" + min : min);
-    result += ":" + (seconds < 10 ? "0" + seconds : seconds);
-    return result;
+// A moment as the visitor's own local date and time, plus UTC
+function describeTime(timestamp) {
+    const date = new Date(timestamp * 1000);
+    const local = date.toLocaleString([], { dateStyle: 'full', timeStyle: 'short' });
+    const utc = date.toISOString().slice(11, 19);
+    return `${local} (${utc} UTC)`;
 }
 
-// Add button that returns the input fields to be displayed
-// and clear the input fields
-newSearchButton.addEventListener('click',()=>{
-    
-    document.querySelector('#results').style.display = 'none';
-    const querySelection = document.querySelectorAll('.query-section')
-    for(const element of querySelection){
-        element.style.display = 'block';
+function direction(point) {
+    return DIRECTIONS[point.az_octant] || point.az_octant;
+}
+
+function showQuery() {
+    resultsSection.hidden = true;
+    for (const element of querySections) {
+        element.hidden = false;
     }
-    apiKey.value = '';
-    address.value = '';
-    noradSatellite.value = '';
-});
+}
 
+function showResults() {
+    for (const element of querySections) {
+        element.hidden = true;
+    }
+    resultsSection.hidden = false;
+}
 
+// One pass, in plain words
+function createPassResult(pass, number) {
+    const box = document.createElement('div');
+    box.className = 'results-inner';
 
-// Add event listener to search button with a call back function
-// to handle everything
-searchButton.addEventListener('click',()=>{
-    
-    // display alert if and input fields are empty
-    if(noradSatellite.value === ''|| address.value === '' || apiKey.value === ''){
-        alert('please enter values in all fields');
+    const heading = document.createElement('h3');
+    heading.className = 'headers';
+    heading.innerText = `Pass ${number}`;
+
+    const when = document.createElement('p');
+    when.innerHTML = 'Comes into view: <span class="inner-text"></span>';
+    when.querySelector('span').innerText = describeTime(pass.rise.utc_timestamp);
+
+    const path = document.createElement('p');
+    path.innerText =
+        `Look toward the ${direction(pass.rise)}, about ${Math.round(pass.rise.alt)}° above the horizon. ` +
+        `It climbs to ${Math.round(pass.culmination.alt)}° in the ${direction(pass.culmination)}, ` +
+        `then sets in the ${direction(pass.set)}.`;
+
+    // The visible time is just set minus rise. (This used to subtract
+    // clock times like "23:58:10" from "00:02:40", which went negative
+    // for a pass that crossed midnight.)
+    const duration = document.createElement('p');
+    duration.innerHTML = 'Visible for: <span class="inner-text"></span> (minutes:seconds)';
+    duration.querySelector('span').innerText =
+        minutesAndSeconds(pass.set.utc_timestamp - pass.rise.utc_timestamp);
+
+    box.append(heading, when, path, duration);
+    return box;
+}
+
+function search(event) {
+    event.preventDefault();
+    const place = placeInput.value.trim();
+    const norad = noradInput.value.trim();
+    if (place === '' || !/^\d+$/.test(norad)) {
+        message.innerText = 'Please enter a place and a NORAD number (digits only, like 25544).';
         return;
     }
-    
-    
-    // Make input fields disappear
-    const querySelection = document.querySelectorAll('.query-section')
-    for(const element of querySelection){
-        element.style.display = 'none';
-    }
-    
-    
-    
-    // Display the NORAD# to DOM
-    document.querySelector('#norad-num').innerText = noradSatellite.value;
-    
-    // Display the city to the DOM
-    document.querySelector('#place').innerText = address.value;
-    
-    // Encode the address from input field
-    const encodedAddress = encodeURI(address.value);
-    
-    // Set the url address in the variable using a template string(template literal)
-    const mapBoxURL = `https://api.mapbox.com/geocoding/v5/mapbox.places/${encodedAddress}.json?access_token=${apiKey.value}`;
-    
-    // Fetch the MAP API to receive an array of locations
-    fetch(mapBoxURL)
-    
-    .then((result) => result.json())
-    
-    .then((data) => {
-        
+    message.innerText = 'Searching...';
 
+    // Step 1: place name -> latitude and longitude
+    const placeURL = `https://geocoding-api.open-meteo.com/v1/search?count=1&name=${encodeURIComponent(place)}`;
 
-        const longitude1 = data.features[0].center[0];
-        const latitude1 = data.features[0].center[1];
-        
-        const longitude2 = data.features[1].center[0];
-        const latitude2 = data.features[1].center[1];
-        
-        const longitude3 = data.features[2].center[0];
-        const latitude3 = data.features[2].center[1];
-        
-        
-        
-        // Set the url address in the variable using a template string(template literal)
-        let satelliteURL = `https://satellites.fly.dev/passes/${noradSatellite.value}?lat=${latitude1}&lon=${longitude1}&limit=1&days=15&visible_only=true`
-        
-        // Fetch the API
-        fetch(satelliteURL)
-        
-        .then((result) => result.json())
-        
-        .then((data) => {
-            
-            console.log(data);
-            // Assign variables to the UTC timeStamps
-            const UTC_Rise = data[0].rise.utc_datetime;
-            const UTC_Apex = data[0].culmination.utc_datetime;
-            const UTC_Set = data[0].set.utc_datetime;
-            
-            // Extract the date and time from the UTC_Rise
-            const rise = UTC_Rise.toString();
-            const timeArrayRise = rise.split(' ');
-            const timeArrayRise2 = timeArrayRise[1].split('.');
-            const riseDate = timeArrayRise[0];
-            const riseTime = timeArrayRise2[0];
-            
-            
-            // Extract the date and time from the UTC_Apex
-            const apex = UTC_Apex.toString();
-            const timeArrayApex = apex.split(' ');
-            const timeArrayApex2 = timeArrayApex[1].split('.');
-            const apexDate = timeArrayRise[0];
-            const apexTime = timeArrayApex2[0];
-            
-            // Extract the date and time from the UTC_Set
-            const set = UTC_Set.toString();
-            const timeArraySet = set.split(' ');
-            const timeArraySet2 = timeArraySet[1].split('.');
-            const setDate = timeArraySet[0];
-            const setTime = timeArraySet2[0];
-            
-            
-            // Set direction of hemisphere into variables
-            const cardinalDirectionRise = data[0].rise.az_octant;
-            const cardinalDirectionCulmination = data[0].culmination.az_octant;
-            const cardinalDirectionSet = data[0].set.az_octant;
-            
-            // Handle altitude in degrees 
-            const altitudeRise = data[0].rise.alt;
-            const altitudeCulmination = data[0].culmination.alt;
-            const altitudeSet = data[0].set.alt;
-            
-            // Display date, time, direction of hemisphere, and elevation in degrees of the satellite
-            // to the DOM in all three stages of visibility for three different locations.
-            document.querySelector('#date-0').innerText = riseDate;
-            document.querySelector('#time-rise-0').innerText = riseTime;
-            document.querySelector(`#location-rise-0`).innerText = cardinalDirectionRise;
-            document.querySelector('#elevation-rise-0').innerText = altitudeRise;
-            document.querySelector('#location-apex-0').innerText = cardinalDirectionCulmination;
-            document.querySelector('#elevation-apex-0').innerText = altitudeCulmination;
-            document.querySelector('#location-set-0').innerText = cardinalDirectionSet;
-            document.querySelector('#elevation-set-0').innerText = altitudeSet;
-            
-            
-            
-            
-            // duration formula
-            // convert the rise, apex, and set times to local(based on machine location)
-            const localRiseTime = new Date(data[0].rise.utc_datetime);
-            const localCulminationTime = new Date(data[0].culmination.utc_datetime);
-            const localSetTime = new Date(data[0].set.utc_datetime);
-            
-            
-            // // extract the time as Hours:Minutes:Seconds
-            const riseTime2 = localRiseTime.toString();
-            const timeArray = riseTime2.split(' ');
-            const firstTime = timeArray[4];
-            
-            // // extract the time as Hours:Minutes:Seconds
-            const setTime2 = localSetTime.toString();
-            const timeArray2 = setTime2.split(' ');
-            const secondTime = timeArray2[4];
-            
-            // // handle the duration the satellite is visible
-            const durationOfVisibility = toHoursMinutesSeconds(strToSeconds(secondTime) - strToSeconds(firstTime));
-            document.querySelector('#duration-0').innerText = durationOfVisibility;
+    fetch(placeURL)
+        .then((res) => res.json())
+        .then((places) => {
+            if (!places.results || places.results.length === 0) {
+                throw new Error(`Couldn't find a place called "${place}". Try a nearby city?`);
+            }
+            const found = places.results[0];
+            // Step 2: the next visible passes over that spot
+            const passesURL = `https://sat.terrestre.ar/passes/${norad}?lat=${found.latitude}&lon=${found.longitude}&limit=${PASS_COUNT}&days=15&visible_only=true`;
+            return fetch(passesURL)
+                .then((res) => {
+                    if (!res.ok) {
+                        throw new Error(`No satellite found with NORAD number ${norad}.`);
+                    }
+                    return res.json();
+                })
+                .then((passes) => ({ found, passes }));
         })
-        
-        // Change satelliteURL value
-        satelliteURL = `https://satellites.fly.dev/passes/${noradSatellite.value}?lat=${latitude2}&lon=${longitude2}&limit=1&days=15&visible_only=true`
-        
-        // Fetch the API
-        fetch(satelliteURL)
-        
-        .then((result) => result.json())
-        
-        .then((data) => {
-            console.log(data);
-            // Assign variables to the UTC timeStamps
-            const UTC_Rise = data[0].rise.utc_datetime;
-            const UTC_Apex = data[0].culmination.utc_datetime;
-            const UTC_Set = data[0].set.utc_datetime;
-            
-            // Extract the date and time from the UTC_Rise
-            const rise = UTC_Rise.toString();
-            const timeArrayRise = rise.split(' ');
-            const timeArrayRise2 = timeArrayRise[1].split('.');
-            const riseDate = timeArrayRise[0];
-            const riseTime = timeArrayRise2[0];
-            
-            // Extract the date and time from the UTC_Apex
-            const apex = UTC_Apex.toString();
-            const timeArrayApex = apex.split(' ');
-            const timeArrayApex2 = timeArrayApex[1].split('.');
-            const apexDate = timeArrayRise[0];
-            const apexTime = timeArrayRise2[0];
-            
-            // Extract the date and time from the UTC_Set
-            const set = UTC_Set.toString();
-            const timeArraySet = set.split(' ');
-            const timeArraySet2 = timeArraySet[1].split('.');
-            const setDate = timeArrayRise[0];
-            const setTime = timeArrayRise2[0];
-            
-            // Set direction of hemisphere into variables
-            const cardinalDirectionRise = data[0].rise.az_octant;
-            const cardinalDirectionCulmination = data[0].culmination.az_octant;
-            const cardinalDirectionSet = data[0].set.az_octant;
-            
-            // Handle altitude in degrees 
-            const altitudeRise = data[0].rise.alt;
-            const altitudeCulmination = data[0].culmination.alt;
-            const altitudeSet = data[0].set.alt;
-            
-            
-            
-            
-            document.querySelector('#date-1').innerText = riseDate;
-            document.querySelector('#time-rise-1').innerText = riseTime;
-            document.querySelector('#location-rise-1').innerText = cardinalDirectionRise;
-            document.querySelector('#elevation-rise-1').innerText = altitudeRise;
-            document.querySelector('#location-apex-1').innerText = cardinalDirectionCulmination;
-            document.querySelector('#elevation-apex-1').innerText = altitudeCulmination;
-            document.querySelector('#location-set-1').innerText = cardinalDirectionSet;
-            document.querySelector('#elevation-set-1').innerText = altitudeSet;
-            
-            
-            
-            // duration formula
-            // convert the rise, apex, and set times to local(based on machine location)
-            const localRiseTime = new Date(data[0].rise.utc_datetime);
-            const localCulminationTime = new Date(data[0].culmination.utc_datetime);
-            const localSetTime = new Date(data[0].set.utc_datetime);
-            
-            // // extract the time as Hours:Minutes:Seconds
-            const riseTime2 = localRiseTime.toString();
-            const timeArray = riseTime2.split(' ');
-            const firstTime = timeArray[4];
-            
-            // // extract the time as Hours:Minutes:Seconds
-            const setTime2 = localSetTime.toString();
-            const timeArray2 = setTime2.split(' ');
-            const secondTime = timeArray2[4];
-            
-            // // handle the duration the satellite is visible
-            const durationOfVisibility = toHoursMinutesSeconds( strToSeconds(secondTime) - strToSeconds(firstTime));
-            document.querySelector('#duration-1').innerText = durationOfVisibility;
-            
-            
+        .then(({ found, passes }) => {
+            const placeName = [found.name, found.admin1, found.country].filter(Boolean).join(', ');
+            resultsList.innerHTML = '';
+            if (passes.length === 0) {
+                resultsSummary.innerText =
+                    `Satellite #${norad} won't be visible from ${placeName} in the next 15 days.`;
+            } else {
+                resultsSummary.innerText =
+                    `The next ${passes.length === 1 ? 'time' : passes.length + ' times'} satellite #${norad} ` +
+                    `will be visible from ${placeName}. Times are in your own time zone.`;
+                passes.forEach((pass, index) => resultsList.appendChild(createPassResult(pass, index + 1)));
+            }
+            message.innerText = '';
+            showResults();
         })
-        
-        // Change satelliteURL value
-        satelliteURL = `https://satellites.fly.dev/passes/${noradSatellite.value}?lat=${latitude3}&lon=${longitude3}&limit=1&days=15&visible_only=true`
-        
-        // Fetch the API
-        fetch(satelliteURL)
-        
-        .then((result) => result.json())
-        
-        .then((data) => {
-            console.log(data);
-            // Assign variables to the UTC timeStamps
-            const UTC_Rise = data[0].rise.utc_datetime;
-            const UTC_Apex = data[0].culmination.utc_datetime;
-            const UTC_Set = data[0].set.utc_datetime;
-            
-            // Extract the date and time from the UTC_Rise
-            const rise = UTC_Rise.toString();
-            const timeArrayRise = rise.split(' ');
-            const timeArrayRise2 = timeArrayRise[1].split('.');
-            const riseDate = timeArrayRise[0];
-            const riseTime = timeArrayRise2[0];
-            
-            // Extract the date and time from the UTC_Apex
-            const apex = UTC_Apex.toString();
-            const timeArrayApex = apex.split(' ');
-            const timeArrayApex2 = timeArrayApex[1].split('.');
-            const apexDate = timeArrayRise[0];
-            const apexTime = timeArrayRise2[0];
-            
-            // Extract the date and time from the UTC_Set
-            const set = UTC_Set.toString();
-            const timeArraySet = set.split(' ');
-            const timeArraySet2 = timeArraySet[1].split('.');
-            const setDate = timeArrayRise[0];
-            const setTime = timeArrayRise2[0];
-            
-            // Set direction of hemisphere into variables
-            const cardinalDirectionRise = data[0].rise.az_octant;
-            const cardinalDirectionCulmination = data[0].culmination.az_octant;
-            const cardinalDirectionSet = data[0].set.az_octant;
-            
-            // Handle altitude in degrees 
-            const altitudeRise = data[0].rise.alt;
-            const altitudeCulmination = data[0].culmination.alt;
-            const altitudeSet = data[0].set.alt;
-            
-            // Display date, time, direction of hemisphere, and elevation in degrees of the satellite
-            // to the DOM in all three stages of visibility for three different locations.
-            
-            
-            
-            document.querySelector('#date-2').innerText = riseDate;
-            document.querySelector('#time-rise-2').innerText = riseTime;
-            document.querySelector('#location-rise-2').innerText = cardinalDirectionRise;
-            document.querySelector('#elevation-rise-2').innerText = altitudeRise;
-            document.querySelector('#location-apex-2').innerText = cardinalDirectionCulmination;
-            document.querySelector('#elevation-apex-2').innerText = altitudeCulmination;
-            document.querySelector('#location-set-2').innerText = cardinalDirectionSet;
-            document.querySelector('#elevation-set-2').innerText = altitudeSet;
-            
-            
-            // duration formula
-            // convert the rise, apex, and set times to local(based on machine location)
-            const localRiseTime = new Date(data[0].rise.utc_datetime);
-            const localCulminationTime = new Date(data[0].culmination.utc_datetime);
-            const localSetTime = new Date(data[0].set.utc_datetime);
-            
-            
-            // // extract the time as Hours:Minutes:Seconds
-            const riseTime2 = localRiseTime.toString();
-            const timeArray = riseTime2.split(' ');
-            const firstTime = timeArray[4];
-            // // extract the time as Hours:Minutes:Seconds
-            const setTime2 = localSetTime.toString();
-            const timeArray2 = setTime2.split(' ');
-            const secondTime = timeArray2[4];
-            
-            
-            
-            // // handle the duration the satellite is visible
-            const durationOfVisibility = toHoursMinutesSeconds( strToSeconds(secondTime) - strToSeconds(firstTime));
-            document.querySelector('#duration-2').innerText = durationOfVisibility;
-            
-            
+        .catch((error) => {
+            message.innerText = error.message.startsWith('Couldn') || error.message.startsWith('No satellite')
+                ? error.message
+                : 'One of the services didn\'t answer. Please try again.';
         });
-    });
-    
-    const results = document.querySelector('#results')
-    results.style.display ='block';
-    
-    
+}
+
+searchForm.addEventListener('submit', search);
+
+newSearchButton.addEventListener('click', function () {
+    placeInput.value = '';
+    noradInput.value = '';
+    showQuery();
+    placeInput.focus();
 });
