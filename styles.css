@@ -121,3 +121,42 @@ a{
 }
 
 
+
+/* ----- 2026 ----- */
+
+/* hidden is set and cleared by main.js to swap the search and results */
+[hidden] {
+    display: none !important;
+}
+
+.message {
+    color: rgb(251, 255, 193);
+    text-align: center;
+    margin: 0 24px 12px;
+}
+
+#results {
+    max-width: 700px;
+    text-align: left;
+}
+
+.results-inner {
+    margin: 0 24px 16px;
+    line-height: 1.5;
+}
+
+#new-search {
+    margin: 8px 24px 24px;
+}
+
+/* Phones: inputs fill the width instead of a fixed 300px */
+@media only screen and (max-width: 600px) {
+    input {
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    label {
+        margin: 0 0 4px;
+    }
+}
